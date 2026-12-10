@@ -1,11 +1,11 @@
 ﻿using ChainedPuzzles;
 using EOSExt.SecuritySensor.Definition;
 using ExtraObjectiveSetup.Utils;
-using ExtraObjectiveSetup;
-using System.Linq;
-using UnityEngine;
 using GTFO.API.Extensions;
-
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using Object = UnityEngine.Object;
 
 namespace EOSExt.SecuritySensor
 {
@@ -15,82 +15,122 @@ namespace EOSExt.SecuritySensor
 
         public CP_BasicMovable movingComp { get; private set; }
 
-        private GameObject graphicsGO => movableGO?.transform.GetChild(0).gameObject;
+        private GameObject graphicsGO => movableGO != null && movableGO.transform.childCount > 0
+            ? movableGO.transform.GetChild(0).gameObject
+            : null;
 
         public static MovableSensor Instantiate(SensorSettings sensorSetting)
         {
-            if(sensorSetting.MovingPosition.Count < 1)
+            if (sensorSetting.MovingPosition == null || sensorSetting.MovingPosition.Count < 1)
             {
-                EOSLogger.Error($"SensorGroup.Instantiate: At least 1 moving position required to setup T-Sensor!");
+                EOSLogger.Error("SensorGroup.Instantiate: At least 1 moving position required to setup T-Sensor!");
                 return null;
             }
 
-            uint movableRID = EOSNetworking.AllotReplicatorID();
-            if (movableRID == EOSNetworking.INVALID_ID)
+            var startPosition = sensorSetting.Position.ToVector3();
+            var scanPositions = new List<Vector3> { startPosition };
+
+            foreach (var pos in sensorSetting.MovingPosition)
             {
-                EOSLogger.Error($"SensorGroup.Instantiate: replicator ID depleted, cannot create StateReplicator...");
+                if (pos == null) continue;
+                var vec = pos.ToVector3();
+                if (!vec.Equals(scanPositions[^1]))
+                {
+                    scanPositions.Add(vec);
+                }
+            }
+
+            if (scanPositions.Count < 2)
+            {
+                EOSLogger.Error("SensorGroup.Instantiate: At least 1 moving position distinct from Position is required to setup T-Sensor!");
                 return null;
+            }
+
+            if (!startPosition.Equals(scanPositions[^1]))
+            {
+                scanPositions.Add(startPosition);
             }
 
             MovableSensor ms = new();
-
-            ms.movableGO = Object.Instantiate(Assets.MovableSensor);
-            ms.movingComp = ms.movableGO.GetComponent<CP_BasicMovable>();
-            ms.movingComp.Setup();
-
-            var StartPosition = sensorSetting.Position.ToVector3();
-            var FirstPosition = sensorSetting.MovingPosition.First().ToVector3();
-            var LastPosition = sensorSetting.MovingPosition.Last().ToVector3();
-
-            var ScanPositions = sensorSetting.MovingPosition.ConvertAll(e => e.ToVector3()).AsEnumerable();
-            if (!StartPosition.Equals(FirstPosition))
+            try
             {
-                ScanPositions = ScanPositions.Prepend(StartPosition);
-            }
+                ms.movableGO = Object.Instantiate(Assets.MovableSensor);
+                ms.movingComp = ms.movableGO.GetComponent<CP_BasicMovable>();
+                if (ms.movingComp == null)
+                {
+                    EOSLogger.Error("MovableSensor.Instantiate: MovableSensor prefab is missing CP_BasicMovable!");
+                    ms.Destroy();
+                    return null;
+                }
 
-            if (!StartPosition.Equals(LastPosition))
+                ms.movingComp.Setup();
+                ms.movingComp.ScanPositions = scanPositions.ToIl2Cpp();
+                ms.movingComp.m_amountOfPositions = scanPositions.Count - 1;
+                if (sensorSetting.MovingSpeedMulti > 0)
+                {
+                    ms.movingComp.m_movementSpeed *= sensorSetting.MovingSpeedMulti;
+                }
+
+                return ms;
+            }
+            catch (Exception ex)
             {
-                ScanPositions = ScanPositions.Append(StartPosition);
+                EOSLogger.Error($"MovableSensor.Instantiate: failed to initialize movable sensor:\n{ex}");
+                ms.Destroy();
+                return null;
             }
-
-            ms.movingComp.ScanPositions = ScanPositions.ToList().ToIl2Cpp();
-            ms.movingComp.m_amountOfPositions = ScanPositions.Count() - 1; // I'm not pretty sure why, but this is actually needed
-            if (sensorSetting.MovingSpeedMulti > 0)
-            {
-                ms.movingComp.m_movementSpeed *= sensorSetting.MovingSpeedMulti;
-            }
-
-            return ms;
         }
 
-        public void StartMoving()
+        public void StartMoving() => StartMoving(true);
+
+        public void StartMoving(bool enabled)
         {
-            graphicsGO.SetActive(true);
+            if (movingComp == null) return;
+
             movingComp.SyncUpdate();
             movingComp.StartMoving();
+
+            if (enabled)
+            {
+                graphicsGO?.SetActive(true);
+                movingComp.ResumeMovement();
+            }
+            else
+            {
+                movingComp.PauseMovement();
+                graphicsGO?.SetActive(false);
+            }
         }
 
         public void ResumeMoving()
         {
-            graphicsGO.SetActive(true);
-            movingComp.ResumeMovement();
+            graphicsGO?.SetActive(true);
+            movingComp?.ResumeMovement();
         }
 
         public void StopMoving()
         {
-            movingComp.StopMoving();
-            graphicsGO.SetActive(false);
+            movingComp?.StopMoving();
+            graphicsGO?.SetActive(false);
         }
 
         public void PauseMoving()
         {
-            movingComp.PauseMovement();
-            graphicsGO.SetActive(false);
+            movingComp?.PauseMovement();
+            graphicsGO?.SetActive(false);
+        }
+
+        public void SetGraphicsVisible(bool visible)
+        {
+            graphicsGO?.SetActive(visible);
         }
 
         public void Destroy()
         {
-            Object.Destroy(movableGO);
+            if (movableGO != null)
+            {
+                Object.Destroy(movableGO);
+            }
             movableGO = null;
             movingComp = null;
         }

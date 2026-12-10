@@ -32,7 +32,6 @@
     <Compile Include="EntryPoint.cs" />
     <Compile Include="GlobalSuppressions.cs" />
     <Compile Include="MovableSensor.cs" />
-    <Compile Include="Patches\Debug.cs" />
     <Compile Include="SecuritySensorManager.cs" />
     <Compile Include="SensorGroup.cs" />
     <Compile Include="SensorState.cs" />
