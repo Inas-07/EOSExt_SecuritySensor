@@ -1,19 +1,11 @@
 ﻿using System.Collections.Generic;
+using AmorLib.Events;
 using ExtraObjectiveSetup.BaseClasses;
-using LevelGeneration;
-using ExtraObjectiveSetup;
 using ExtraObjectiveSetup.Utils;
 using GTFO.API;
 using EOSExt.SecuritySensor.Definition;
-using UnityEngine;
-using EOSExt.SecuritySensor.Component;
-using ChainedPuzzles;
-using System;
 using GameData;
 using ExtraObjectiveSetup.ExtendedWardenEvents;
-using GTFO.API.Utilities;
-using UnityEngine.UI;
-using TMPro;
 using SNetwork;
 
 namespace EOSExt.SecuritySensor
@@ -28,7 +20,13 @@ namespace EOSExt.SecuritySensor
     {
         public static SecuritySensorManager Current { get; private set; } = new();
 
-        private List<SensorGroup> sensorGroups = new();
+        private readonly List<SensorGroup> sensorGroups = new();
+
+        private int nextAutoGroupIndex = 0;
+
+        internal int RecallSequence { get; private set; } = 0;
+
+        internal static readonly SensorTriggerRequest SyncTriggerRequest = new();
 
         internal static readonly SensorSync SyncTrigger = new();
 
@@ -36,14 +34,77 @@ namespace EOSExt.SecuritySensor
 
         public void BuildSensorGroup(SensorGroupSettings sensorGroupSettings)
         {
-            int groupIndex = sensorGroupSettings.Index == uint.MaxValue ? sensorGroups.Count : (int)sensorGroupSettings.Index;
-            var sg = SensorGroup.Instantiate(sensorGroupSettings, groupIndex);
-            sensorGroups.Add(sg);
+            if (sensorGroupSettings == null)
+            {
+                EOSLogger.Error("BuildSensorGroup: null sensorGroupSettings, skipped");
+                return;
+            }
 
+            int groupIndex;
+            if (sensorGroupSettings.Index == uint.MaxValue)
+            {
+                while (FindSensorGroup(nextAutoGroupIndex) != null)
+                {
+                    nextAutoGroupIndex++;
+                }
+                groupIndex = nextAutoGroupIndex++;
+            }
+            else
+            {
+                groupIndex = (int)sensorGroupSettings.Index;
+                if (FindSensorGroup(groupIndex) != null)
+                {
+                    EOSLogger.Error($"BuildSensorGroup: duplicate SensorGroup index {groupIndex}, skipped");
+                    return;
+                }
+            }
+
+            var sg = SensorGroup.Instantiate(sensorGroupSettings, groupIndex);
+            if (sg == null) return;
+
+            sensorGroups.Add(sg);
             EOSLogger.Debug($"SensorGroup_{groupIndex} built");
         }
 
         private SensorGroup FindSensorGroup(int groupIndex) => sensorGroups.Find(sg => sg.SensorGroupIndex == groupIndex);
+
+        internal static void RequestTrigger(int groupIndex, uint epoch)
+        {
+            var packet = new SensorTriggerPacket
+            {
+                groupIndex = groupIndex,
+                epoch = epoch
+            };
+
+            if (SNet.IsMaster)
+            {
+                Current.HandleTriggerRequest(packet);
+            }
+            else
+            {
+                SyncTriggerRequest.Send(packet, SNet_ChannelType.GameOrderCritical);
+            }
+        }
+
+        internal void HandleTriggerRequest(SensorTriggerPacket packet)
+        {
+            if (!SNet.IsMaster) return;
+
+            var sg = FindSensorGroup(packet.groupIndex);
+            if (sg == null)
+            {
+                EOSLogger.Error($"HandleTriggerRequest: invalid SensorGroup index {packet.groupIndex}");
+                return;
+            }
+
+            if (!sg.IsLocallyEnabled || packet.epoch != sg.CurrentEpoch)
+            {
+                EOSLogger.Debug($"HandleTriggerRequest: SensorGroup_{packet.groupIndex} rejected stale trigger (enabled={sg.IsLocallyEnabled}, reqEpoch={packet.epoch}, curEpoch={sg.CurrentEpoch})");
+                return;
+            }
+
+            SyncTrigger.Send(packet.groupIndex, null, SNet_ChannelType.GameOrderCritical);
+        }
 
         internal void TriggerSensor(int groupIndex)
         {
@@ -53,29 +114,33 @@ namespace EOSExt.SecuritySensor
                 EOSLogger.Error($"TriggerSensor: invalid SensorGroup index {groupIndex}");
                 return;
             }
-            //// MovableSensor would trigger `SensorCollider` cuz its game object is not (and cannot) set to inactive
-            //// So do some special case handling here
-            //if (sg.sensorGroup.StateReplicator.State.status != ActiveState.ENABLED)
-            //{
-            //    return; 
-            //}
 
-            sg.Settings
-                .EventsOnTrigger
+            sg.Settings?.EventsOnTrigger?
                 .ForEach(e => WardenObjectiveManager.CheckAndExecuteEventsOnTrigger(e, e.Trigger, true));
             EOSLogger.Warning($"TriggerSensor: SensorGroup_{groupIndex} triggered");
         }
 
         private void BuildSecuritySensor()
         {
-            if (!definitions.ContainsKey(RundownManager.ActiveExpedition.LevelLayoutData)) return;
-            definitions[RundownManager.ActiveExpedition.LevelLayoutData].Definitions.ForEach(BuildSensorGroup);
+            var activeExpedition = RundownManager.ActiveExpedition;
+            if (activeExpedition == null) return;
+            if (!definitions.TryGetValue(activeExpedition.LevelLayoutData, out var levelDefs) || levelDefs?.Definitions == null) return;
+
+            levelDefs.Definitions.ForEach(BuildSensorGroup);
         }
 
         private void Clear()
         {
             sensorGroups.ForEach(sg => sg.Destroy());
             sensorGroups.Clear();
+            nextAutoGroupIndex = 0;
+            RecallSequence = 0;
+        }
+
+        private void OnRecallDone()
+        {
+            int seq = ++RecallSequence;
+            sensorGroups.ForEach(sg => sg.OnRecallDone(seq));
         }
 
         private void ToggleSensorGroup(WardenObjectiveEventData e)
@@ -101,6 +166,7 @@ namespace EOSExt.SecuritySensor
         {
             LevelAPI.OnBuildStart += () => { Clear(); BuildSecuritySensor(); };
             LevelAPI.OnLevelCleanup += Clear;
+            SNetEvents.OnRecallDone += OnRecallDone;
 
             EventAPI.OnExpeditionStarted += () => {
                 sensorGroups.ForEach(sg => sg.StartMovingMovables());
@@ -112,6 +178,7 @@ namespace EOSExt.SecuritySensor
 
         static SecuritySensorManager()
         {
+            if (!SyncTriggerRequest.IsSetup) SyncTriggerRequest.Setup();
             if (!SyncTrigger.IsSetup) SyncTrigger.Setup();
         }
     }

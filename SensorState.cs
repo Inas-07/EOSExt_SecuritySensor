@@ -10,11 +10,28 @@
     {
         public ActiveState status;
 
+        public uint epoch;
+
         public SensorGroupState() { }
 
-        public SensorGroupState(SensorGroupState o) { status = o.status; }
+        public SensorGroupState(SensorGroupState o)
+        {
+            status = o.status;
+            epoch = o.epoch;
+        }
 
-        public SensorGroupState(ActiveState status) { this.status = status; }
+        public SensorGroupState(ActiveState status, uint epoch = 0)
+        {
+            this.status = status;
+            this.epoch = epoch;
+        }
+    }
+
+    public struct SensorTriggerPacket
+    {
+        public int groupIndex;
+
+        public uint epoch;
     }
 
     public struct MovableSensorLerp
